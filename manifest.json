@@ -1,0 +1,21 @@
+{
+  "name": "GIOT - Gestor Inteligente de Órdenes de Trabajo",
+  "short_name": "GIOT",
+  "description": "Gestor Inteligente de Órdenes de Trabajo para EC SAPEM",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0b0d13",
+  "theme_color": "#4fd8a4",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

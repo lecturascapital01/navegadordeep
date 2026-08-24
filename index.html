@@ -1,0 +1,1722 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GIOT - Gestor Inteligente de Órdenes de Trabajo</title>
+
+<!-- ===== MANIFEST FÍSICO (ya no se genera en JS) ===== -->
+<link rel="manifest" href="manifest.json">
+
+<!-- ===== LIBRERÍAS EXTERNAS ===== -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<!-- ===== INDEXEDDB WRAPPER (para persistencia robusta) ===== -->
+<script src="https://cdn.jsdelivr.net/npm/idb@8.0.0/build/umd/idb.min.js"></script>
+
+<script>
+// ========== VERSIÓN ==========
+const APP_VERSION = "v1.2.0-offline"; // ✅ Versión con todas las mejoras offline
+console.log(`🚀 GIOT - Gestor Inteligente de Órdenes de Trabajo - ${APP_VERSION}`);
+
+// ========== REGISTRO DEL SERVICE WORKER (FÍSICO) ==========
+if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js', { scope: '.' })
+    .then(reg => console.log('✅ Service Worker registrado correctamente:', reg))
+    .catch(err => console.warn('❌ Service Worker no registrado (no crítico):', err));
+} else {
+  console.log('ℹ️ Service Worker no disponible (protocolo file:// o navegador no soportado)');
+}
+</script>
+
+<style>
+/* ========== ESTILOS (mantengo los mismos que tenías, solo agrego algunos para botones nuevos) ========== */
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@700;800&display=swap');
+
+:root {
+  --bg: #0b0d13; --surface: #141824; --surface2: #1e2436;
+  --border: rgba(255,255,255,0.08); --accent: #4fd8a4;
+  --accent-blue: #3dbfe8; --google-maps: #4285f4;
+  --status-pending: #3b82f6; --status-progress: #f59e0b; --status-done: #22c55e;
+  --status-rejected: #6b7280;
+  --text: #e2e8f0; --text-muted: #94a3b8;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'DM Mono', monospace; }
+body, html { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+
+.app-container { display: flex; flex-direction: column; height: 100%; position: relative; }
+
+header {
+  background: var(--surface); padding: 8px 15px; display: flex; 
+  align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); 
+  z-index: 1100; backdrop-filter: blur(10px);
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.title { font-family: 'Syne', sans-serif; font-size: 15px; font-weight: 800; color: var(--accent); }
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.header-controls select, .header-controls .btn-file {
+  background: var(--surface2);
+  border: 1px solid var(--accent);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+  font-family: 'DM Mono', monospace;
+}
+.header-controls select option { background: var(--surface); color: var(--text); }
+.file-input-wrapper { position: relative; overflow: hidden; display: inline-block; }
+.file-input-wrapper input[type=file] { position: absolute; left: 0; top: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+
+.btn-file {
+  background: var(--surface2);
+  border: 1px solid var(--accent);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+  font-family: 'DM Mono', monospace;
+}
+.btn-file:hover { background: var(--accent); color: var(--bg); }
+
+#map-container { flex: 1; position: relative; }
+#map { width: 100%; height: 100%; }
+
+.map-loader {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 44px; height: 44px; border: 4px solid rgba(255,255,255,0.08);
+  border-left-color: var(--accent); border-radius: 50%;
+  animation: spin 1s linear infinite; z-index: 850; display: block;
+}
+@keyframes spin { 100% { transform: translate(-50%, -50%) rotate(360deg); } }
+
+/* HUD */
+#hud-panel {
+  position: absolute; top: 12px; left: 12px; right: 12px; z-index: 950;
+  background: rgba(20, 24, 36, 0.92); backdrop-filter: blur(14px);
+  border: 1px solid var(--border); border-radius: 14px;
+  padding: 12px 14px; display: none; flex-direction: column; gap: 8px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+}
+.hud-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.badge-priority { 
+  padding: 3px 8px; border-radius: 6px; font-size: 10px; font-weight: bold; text-transform: uppercase; 
+  background: rgba(255,255,255,0.1);
+}
+.priority-Alta { background: rgba(239,68,68,0.2); color: #ef4444; }
+.priority-Media { background: rgba(245,158,11,0.2); color: #f59e0b; }
+.priority-Baja { background: rgba(59,130,246,0.2); color: #3b82f6; }
+.priority-Sin { background: rgba(255,255,255,0.1); color: var(--text-muted); }
+
+.info-main { font-size: 17px; font-weight: bold; color: var(--text); line-height: 1.2; }
+.distance-txt { font-family: 'Syne', sans-serif; font-size: 26px; font-weight: 800; color: var(--accent-blue); flex-shrink: 0; }
+.info-sub { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+
+.status-badge {
+  display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 10px; font-weight: bold;
+  text-transform: uppercase; margin-left: 6px;
+}
+.status-Pendiente { background: var(--status-pending); color: white; }
+.status-EnProgreso { background: var(--status-progress); color: black; }
+.status-Completada { background: var(--status-done); color: black; }
+.status-Rechazada { background: var(--status-rejected); color: white; }
+
+.btn-actions { display: flex; gap: 8px; width: 100%; }
+.btn-ir, .btn-complete, .btn-reject, .btn-undo {
+  flex: 1; padding: 12px 5px; border: none; border-radius: 8px; font-size: 11px;
+  font-weight: bold; cursor: pointer; text-transform: uppercase; display: flex; align-items: center;
+  justify-content: center; gap: 4px;
+}
+.btn-ir { background: var(--google-maps); color: white; }
+.btn-complete { background: var(--status-done); color: black; }
+.btn-reject { background: var(--status-rejected); color: white; }
+.btn-undo { background: #f97316; color: white; }
+
+/* Botones flotantes */
+.btn-float {
+  position: absolute;
+  z-index: 960;
+  width: 52px;
+  height: 52px;
+  background: var(--surface2);
+  border: 2px solid rgba(255,255,255,0.15);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+  cursor: pointer;
+  font-size: 20px;
+  transition: all 0.2s;
+}
+.btn-float:hover { transform: scale(1.08); background: var(--surface); }
+.btn-float.active { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.btn-float:active { transform: scale(0.92); }
+
+.btn-gps-lock { bottom: 24px; right: 16px; }
+.btn-reorder { bottom: 24px; left: 16px; }
+.btn-origin { bottom: 90px; left: 16px; font-size: 18px; }
+.btn-list { bottom: 90px; right: 16px; width: auto; padding: 0 16px; border-radius: 50px; font-size: 13px; gap: 6px; }
+.btn-list span { background: var(--accent); color: var(--bg); border-radius: 50%; padding: 0 6px; font-size: 11px; min-width: 20px; text-align: center; }
+
+/* BOTONES NUEVOS: Exportar, Importar, Descargar Tiles */
+.btn-export { bottom: 24px; left: 80px; font-size: 16px; width: 44px; height: 44px; }
+.btn-download-tiles { bottom: 80px; left: 80px; font-size: 18px; width: 44px; height: 44px; }
+
+#credits {
+  position: absolute; bottom: 0; left: 0; z-index: 1000;
+  background: rgba(0, 0, 0, 0.5); padding: 2px 5px; border-radius: 0 4px 0 0;
+  font-family: 'Helvetica Neue', Arial, Helvetica, sans-serif;
+  font-size: 10px; color: #ccc; line-height: 1.2; pointer-events: none;
+}
+#credits .version {
+  color: var(--accent);
+  font-weight: bold;
+}
+
+#calculating-indicator {
+  position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,0.7); color: var(--accent); padding: 6px 16px;
+  border-radius: 20px; font-size: 11px; display: none; z-index: 960;
+}
+
+.leaflet-popup-content-wrapper { 
+  background: var(--surface) !important; color: var(--text) !important; 
+  border: 1px solid var(--border); border-radius: 12px;
+}
+.leaflet-popup-tip { background: var(--surface) !important; }
+.popup-nav-title { font-weight: bold; color: var(--accent); margin-bottom: 4px; font-size: 14px; }
+.popup-nav-text { font-size: 11px; color: var(--text-muted); margin-bottom: 10px; line-height: 1.4; }
+.popup-btn-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.popup-btn { 
+  padding: 8px 10px; font-size: 11px; text-transform: uppercase; font-weight: bold; 
+  border-radius: 6px; border: none; color: white; text-align: center; flex: 1; cursor: pointer; 
+}
+
+#empty-state {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; background: rgba(11,13,19,0.94);
+  z-index: 999; padding: 30px; text-align: center;
+}
+#empty-state p { color: var(--text-muted); font-size: 12px; margin-top: 10px; line-height: 1.6; }
+
+/* ========== ESTILO DEL MARCADOR DE UBICACIÓN ACTUAL ========== */
+.user-location-marker {
+  width: 24px;
+  height: 24px;
+  position: relative;
+}
+.user-location-marker .pulse-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  background: #3b82f6;
+  border: 2.5px solid white;
+  border-radius: 50%;
+  z-index: 2;
+}
+.user-location-marker .pulse-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(59, 130, 246, 0.3);
+  animation: pulse-ring 1.8s infinite;
+  z-index: 1;
+}
+@keyframes pulse-ring {
+  0% { transform: scale(0.9); opacity: 1; }
+  70% { transform: scale(2.2); opacity: 0; }
+  100% { transform: scale(0.9); opacity: 0; }
+}
+
+/* ========== ESTILOS DEL LISTADO MODAL ========== */
+.modal-overlay {
+    display: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.7);
+    z-index: 2000;
+    justify-content: center;
+    align-items: center;
+    backdrop-filter: blur(4px);
+    animation: fadeIn 0.3s ease;
+}
+.modal-overlay.active { display: flex; }
+@keyframes fadeIn {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+}
+.modal-content {
+    background: var(--surface);
+    border-radius: 16px;
+    width: 95%;
+    max-width: 480px;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.8);
+    overflow: hidden;
+}
+.modal-header {
+    padding: 16px 20px 12px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--surface2);
+    flex-shrink: 0;
+}
+.modal-header h2 {
+    font-family: 'Syne', sans-serif;
+    font-size: 18px;
+    color: var(--accent);
+    margin: 0;
+}
+.modal-header h2 span {
+    font-size: 14px;
+    color: var(--text-muted);
+    font-family: 'DM Mono', monospace;
+}
+.modal-close {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-size: 24px;
+    cursor: pointer;
+    padding: 0 8px;
+    transition: color 0.3s;
+}
+.modal-close:hover { color: #ef4444; }
+.search-container {
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+}
+.search-container input {
+    width: 100%;
+    padding: 8px 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 0.3s;
+}
+.search-container input:focus { border-color: var(--accent); }
+.search-container input::placeholder { color: var(--text-muted); }
+
+.task-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 12px 6px 12px;
+    min-height: 200px;
+    max-height: 50vh;
+}
+.task-list::-webkit-scrollbar { width: 4px; }
+.task-list::-webkit-scrollbar-track { background: var(--bg); }
+.task-list::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 4px; }
+
+.task-item {
+    padding: 10px 12px;
+    margin: 4px 0;
+    background: var(--bg);
+    border-radius: 10px;
+    border-left: 3px solid var(--status-pending);
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.task-item:hover { background: var(--surface2); transform: translateX(4px); }
+.task-item.active-item {
+    border-left-color: var(--accent);
+    background: var(--surface2);
+    box-shadow: 0 0 20px rgba(79, 216, 164, 0.1);
+}
+.task-item.completada { border-left-color: var(--status-done); opacity: 0.6; }
+.task-item.rechazada { border-left-color: var(--status-rejected); opacity: 0.6; }
+.task-item.en-progreso { border-left-color: var(--status-progress); }
+
+.task-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+.task-number {
+    font-weight: bold;
+    color: var(--accent);
+    font-size: 14px;
+    min-width: 28px;
+}
+.task-ot {
+    font-weight: bold;
+    color: var(--text);
+    font-size: 13px;
+    flex: 1;
+}
+.task-direccion {
+    font-size: 11px;
+    color: var(--text-muted);
+    padding-left: 28px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.task-info {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-left: 28px;
+    font-size: 11px;
+    flex-wrap: wrap;
+}
+.task-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: bold;
+    font-size: 10px;
+    text-transform: uppercase;
+}
+.task-status.pendiente { color: var(--status-pending); }
+.task-status.enprogreso { color: var(--status-progress); }
+.task-status.completada { color: var(--status-done); }
+.task-status.rechazada { color: var(--status-rejected); }
+
+.task-distance {
+    color: var(--accent-blue);
+    font-weight: bold;
+    font-size: 11px;
+}
+.task-btn-ir {
+    background: var(--google-maps);
+    border: none;
+    color: white;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'DM Mono', monospace;
+    margin-left: auto;
+}
+.task-btn-ir:hover { transform: scale(1.05); opacity: 0.9; }
+.task-btn-ir:disabled { opacity: 0.3; cursor: not-allowed; }
+
+.modal-footer {
+    padding: 10px 20px 16px 20px;
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+    display: flex;
+    justify-content: center;
+}
+.btn-close-list {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 24px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: 'DM Mono', monospace;
+    transition: all 0.3s;
+    width: 100%;
+}
+.btn-close-list:hover { background: var(--border); color: var(--accent); }
+
+@media (max-width: 480px) {
+    .modal-content { width: 98%; max-height: 90vh; }
+    .modal-header h2 { font-size: 16px; }
+    .task-item { padding: 8px 10px; }
+    .task-ot { font-size: 12px; }
+}
+
+/* ========== ESTILO PARA EL CONTROL DE CAPAS ========== */
+.leaflet-control-layers {
+  background: var(--surface2) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 8px !important;
+  color: var(--text) !important;
+  font-family: 'DM Mono', monospace !important;
+}
+.leaflet-control-layers label {
+  color: var(--text) !important;
+}
+.leaflet-control-layers-selector {
+  accent-color: var(--accent) !important;
+}
+.leaflet-control-layers-base {
+  padding: 4px 8px !important;
+}
+</style>
+</head>
+<body>
+<div class="app-container">
+  <header>
+    <div class="title">GIOT · Gestor Inteligente</div>
+    <div class="header-controls">
+      <select id="profile-select">
+        <option value="driving">🚗 Vehículo</option>
+        <option value="foot">🚶 A pie</option>
+      </select>
+      <div class="file-input-wrapper">
+        <button class="btn-file">📂 Cargar</button>
+        <input type="file" id="file-loader" accept=".gpx,.txt,.csv,.xls,.xlsx">
+      </div>
+      <!-- Botones nuevos: Exportar e Importar -->
+      <button class="btn-file" onclick="exportState()">💾 Exportar</button>
+      <button class="btn-file" onclick="document.getElementById('importStateInput').click()">📥 Importar</button>
+      <input type="file" id="importStateInput" accept=".json" style="display:none" onchange="importState(event)">
+    </div>
+  </header>
+
+  <div id="map-container">
+    <div id="map"></div>
+    <div id="map-spinner" class="map-loader"></div>
+    
+    <div id="hud-panel">
+      <div class="hud-header">
+        <div>
+          <span class="badge-priority" id="lbl-priority">Media</span>
+          <span class="status-badge status-Pendiente" id="lbl-status">Pendiente</span>
+          <div class="info-main" id="lbl-ot">OT: -</div>
+        </div>
+        <div class="distance-txt" id="lbl-distance">--</div>
+      </div>
+      <div class="info-sub" id="lbl-detalles">Sin dirección</div>
+      <div class="info-sub" id="lbl-tipo-tarea" style="font-weight:bold;"></div>
+      <div class="btn-actions" id="btn-actions-container"></div>
+    </div>
+
+    <!-- Botones flotantes -->
+    <button class="btn-float btn-origin" id="btn-pick-origin" title="Elegir punto de partida en el mapa">📍</button>
+    <button class="btn-float btn-gps-lock" onclick="centerOnUser()" title="Mi ubicación">📡</button>
+    <button class="btn-float btn-reorder" id="btn-reorder" title="Reordenar por ruta real">🔄</button>
+    <button class="btn-float btn-list" onclick="openTaskList()" id="btnOpenList">
+        📋 <span id="totalCount">0</span>
+    </button>
+    
+    <!-- NUEVO BOTÓN: Descargar tiles offline -->
+    <button class="btn-float btn-download-tiles" id="btn-download-tiles" title="Precargar tiles del área visible (offline)">📥</button>
+
+    <div id="calculating-indicator">⏳ Calculando ruta óptima...</div>
+    <div id="credits">Contacto: Jorge Guzman - 3834 602667 | <span class="version">Versión: <span id="version-display">v1.2.0</span></span></div>
+    
+    <div id="empty-state">
+      <div style="font-size:36px;">🗺️</div>
+      <p>Cargá tu archivo con las Órdenes de Trabajo o Lecturas.<br>Los puntos se mostrarán en el mapa con numeración.</p>
+      <p style="font-size:11px; margin-top:6px;">Podés elegir entre perfil vehicular o peatonal, y fijar un punto de partida en el mapa.</p>
+      <p style="font-size:11px; margin-top:4px; color: var(--accent);">📍 Tu ubicación se muestra con un punto azul con pulso.</p>
+      <p style="font-size:11px; margin-top:4px; color: var(--text-muted);">🛰️ Usá el control de capas (arriba a la derecha) para cambiar a vista satelital.</p>
+    </div>
+  </div>
+</div>
+
+<!-- ========== MODAL LISTADO ========== -->
+<div id="taskListModal" class="modal-overlay" onclick="closeModalOutside(event)">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h2 id="modalTitle">📋 Lista de Trabajos <span id="modalTotal">(0)</span></h2>
+            <button class="modal-close" onclick="closeTaskList()">✕</button>
+        </div>
+        <div class="search-container">
+            <input type="text" id="searchInput" placeholder="🔍 Buscar por OT o dirección..." oninput="filterTaskList()">
+        </div>
+        <div id="taskListContainer" class="task-list">
+            <!-- Se genera dinámicamente -->
+        </div>
+        <div class="modal-footer">
+            <button class="btn-close-list" onclick="closeTaskList()">📍 Cerrar Listado</button>
+        </div>
+    </div>
+</div>
+
+<script>
+// ================================================================
+// 1. CONFIGURACIÓN Y VARIABLES GLOBALES
+// ================================================================
+const OSRM_HOST = "https://router.project-osrm.org";
+const GOOGLE_MAPS_API_KEY = '';
+
+let map, userLatLng = null, userMarker = null;
+let tasks = [];
+let orden = [];
+let activeTaskIndex = -1;
+let markersGroup = null;
+let currentRouteId = "";
+let gpsReady = false;
+let modoLectura = false;
+let perfilRuteo = 'driving';
+let pickOriginMode = false;
+let origenPersonalizado = null;
+let lastReorderLatLng = null;
+
+// Mostrar versión en el footer
+document.getElementById('version-display').textContent = APP_VERSION;
+
+// ================================================================
+// 2. PERSISTENCIA CON INDEXEDDB (con fallback a localStorage)
+// ================================================================
+const DB_NAME = 'giot-db';
+const STORE_NAME = 'state';
+let dbPromise = null;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  try {
+    dbPromise = idb.openDB(DB_NAME, 1, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      }
+    });
+  } catch (e) {
+    console.warn('⚠️ IndexedDB no disponible, usando localStorage:', e);
+    dbPromise = null;
+  }
+  return dbPromise;
+}
+
+async function saveFullState() {
+  const data = { 
+    tasks, orden, modoLectura, perfilRuteo, 
+    origenPersonalizado, activeTaskIndex, currentRouteId 
+  };
+  try {
+    const db = await openDB();
+    if (db) {
+      await db.put(STORE_NAME, data, 'fullState');
+      console.log('✅ Estado guardado en IndexedDB');
+      return;
+    }
+  } catch (err) {
+    console.error('❌ Error guardando en IndexedDB:', err);
+  }
+  // Fallback a localStorage
+  try {
+    localStorage.setItem('giot_full_state_fallback', JSON.stringify(data));
+    console.log('✅ Estado guardado en localStorage (fallback)');
+  } catch (e) {
+    console.error('❌ Error crítico guardando estado:', e);
+  }
+}
+
+async function loadFullState() {
+  try {
+    const db = await openDB();
+    if (db) {
+      const data = await db.get(STORE_NAME, 'fullState');
+      if (data) {
+        tasks = data.tasks || [];
+        orden = data.orden || [];
+        modoLectura = data.modoLectura || false;
+        perfilRuteo = data.perfilRuteo || 'driving';
+        origenPersonalizado = data.origenPersonalizado || null;
+        activeTaskIndex = data.activeTaskIndex !== undefined ? data.activeTaskIndex : -1;
+        currentRouteId = data.currentRouteId || '';
+        console.log('✅ Estado cargado desde IndexedDB');
+        return true;
+      }
+    }
+  } catch (err) {
+    console.warn('⚠️ Error cargando desde IndexedDB, intentando localStorage:', err);
+  }
+  // Fallback a localStorage
+  try {
+    const raw = localStorage.getItem('giot_full_state_fallback');
+    if (raw) {
+      const data = JSON.parse(raw);
+      tasks = data.tasks || [];
+      orden = data.orden || [];
+      modoLectura = data.modoLectura || false;
+      perfilRuteo = data.perfilRuteo || 'driving';
+      origenPersonalizado = data.origenPersonalizado || null;
+      activeTaskIndex = data.activeTaskIndex !== undefined ? data.activeTaskIndex : -1;
+      currentRouteId = data.currentRouteId || '';
+      console.log('✅ Estado cargado desde localStorage (fallback)');
+      return true;
+    }
+  } catch (e) {
+    console.warn('⚠️ No se pudo cargar estado:', e);
+  }
+  return false;
+}
+
+// ================================================================
+// 3. EXPORTAR / IMPORTAR ESTADO (Backup)
+// ================================================================
+function exportState() {
+  if (!tasks.length) {
+    alert('No hay datos para exportar.');
+    return;
+  }
+  const data = { 
+    tasks, orden, modoLectura, perfilRuteo, 
+    origenPersonalizado, activeTaskIndex, currentRouteId,
+    exportedAt: new Date().toISOString(),
+    version: APP_VERSION
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `giot_backup_${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importState(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!data.tasks || !data.tasks.length) {
+        alert('El archivo no contiene tareas válidas.');
+        return;
+      }
+      tasks = data.tasks || [];
+      orden = data.orden || [];
+      modoLectura = data.modoLectura || false;
+      perfilRuteo = data.perfilRuteo || 'driving';
+      origenPersonalizado = data.origenPersonalizado || null;
+      activeTaskIndex = data.activeTaskIndex !== undefined ? data.activeTaskIndex : -1;
+      currentRouteId = data.currentRouteId || '';
+      
+      // Actualizar UI
+      document.getElementById('profile-select').value = perfilRuteo;
+      document.getElementById('modalTitle').innerHTML = modoLectura ? '📋 Lista de Lecturas <span id="modalTotal">(0)</span>' : '📋 Lista de Trabajos <span id="modalTotal">(0)</span>';
+      document.getElementById('empty-state').style.display = 'none';
+      document.getElementById('hud-panel').style.display = 'flex';
+      
+      saveFullState();
+      renderTasks();
+      updateNavigation();
+      updateTotalCounter();
+      fitMapToFeatures();
+      alert(`✅ Estado importado correctamente (${tasks.length} tareas)`);
+    } catch (err) {
+      alert('❌ Error al importar: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  // Resetear el input para poder importar el mismo archivo nuevamente
+  event.target.value = '';
+}
+
+// ================================================================
+// 4. PRECARGA DE TILES OFFLINE
+// ================================================================
+async function precacheTiles(zoomLevels = [14, 15, 16, 17]) {
+  if (!map) {
+    alert('El mapa aún no está listo.');
+    return;
+  }
+  
+  const bounds = map.getBounds();
+  const tiles = [];
+  
+  for (let z of zoomLevels) {
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+    const xMin = Math.floor((sw.lng + 180) / 360 * Math.pow(2, z));
+    const xMax = Math.floor((ne.lng + 180) / 360 * Math.pow(2, z));
+    const yMin = Math.floor((90 - ne.lat) / 180 * Math.pow(2, z));
+    const yMax = Math.floor((90 - sw.lat) / 180 * Math.pow(2, z));
+    
+    for (let x = xMin; x <= xMax; x++) {
+      for (let y = yMin; y <= yMax; y++) {
+        tiles.push(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
+      }
+    }
+  }
+  
+  // Límite de seguridad para no saturar
+  if (tiles.length > 800) {
+    if (!confirm(`⚠️ Se descargarán ${tiles.length} tiles (aprox ${Math.round(tiles.length * 0.005)} MB). ¿Continuar?`)) {
+      return;
+    }
+  }
+  
+  const indicator = document.getElementById('calculating-indicator');
+  indicator.textContent = `⬇️ Descargando ${tiles.length} tiles...`;
+  indicator.style.display = 'block';
+  
+  let count = 0;
+  let errors = 0;
+  
+  // Intentar abrir o crear el cache de tiles
+  let cache;
+  try {
+    cache = await caches.open('giot-tiles-v1.2.0');
+  } catch (e) {
+    indicator.textContent = '❌ No se puede acceder a Cache Storage. ¿Estás en HTTPS?';
+    console.error(e);
+    setTimeout(() => { indicator.style.display = 'none'; }, 3000);
+    return;
+  }
+  
+  // Descargar en lotes de 20 para no bloquear
+  const batchSize = 20;
+  for (let i = 0; i < tiles.length; i += batchSize) {
+    const batch = tiles.slice(i, i + batchSize);
+    await Promise.all(batch.map(async (url) => {
+      try {
+        const response = await fetch(url);
+        if (response.ok) {
+          await cache.put(url, response);
+          count++;
+        } else {
+          errors++;
+        }
+      } catch (e) {
+        errors++;
+      }
+    }));
+    // Actualizar progreso
+    const total = Math.min(i + batchSize, tiles.length);
+    indicator.textContent = `⬇️ ${count} OK / ${errors} ERR / ${total}/${tiles.length} tiles`;
+  }
+  
+  indicator.textContent = `✅ ${count} tiles almacenados localmente (${errors} errores)`;
+  setTimeout(() => {
+    indicator.style.display = 'none';
+  }, 4000);
+  
+  console.log(`📥 Precarga finalizada: ${count} tiles guardados, ${errors} errores`);
+}
+
+// ================================================================
+// 5. INICIALIZACIÓN DEL MAPA Y GPS
+// ================================================================
+document.addEventListener("DOMContentLoaded", () => {
+  // Crear mapa
+  map = L.map('map', { zoomControl: false, center: [-28.4689, -65.7792], zoom: 15, preferCanvas: true });
+  
+  // Capas
+  const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  });
+  const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19,
+    attribution: '&copy; Esri'
+  });
+  
+  osmLayer.addTo(map);
+  
+  const baseLayers = {
+    "🗺️ Calle": osmLayer,
+    "🛰️ Satélite": satelliteLayer
+  };
+  L.control.layers(baseLayers, null, { position: 'topright' }).addTo(map);
+  
+  // Ocultar spinner cuando los tiles estén cargados
+  osmLayer.on('tileload', () => document.getElementById('map-spinner').style.display = 'none');
+  satelliteLayer.on('tileload', () => document.getElementById('map-spinner').style.display = 'none');
+  
+  markersGroup = L.layerGroup().addTo(map);
+  
+  // Eventos de UI
+  document.getElementById('profile-select').addEventListener('change', (e) => {
+    perfilRuteo = e.target.value;
+    if (tasks.length > 0) reorderTasks();
+  });
+  
+  document.getElementById('btn-pick-origin').addEventListener('click', togglePickOrigin);
+  
+  map.on('click', (e) => {
+    if (!pickOriginMode) return;
+    origenPersonalizado = { lat: e.latlng.lat, lon: e.latlng.lng, label: 'Punto elegido' };
+    pickOriginMode = false;
+    document.getElementById('btn-pick-origin').classList.remove('active');
+    document.getElementById('map').style.cursor = 'default';
+    document.getElementById('calculating-indicator').style.display = 'none';
+    if (tasks.length > 0) reorderTasks();
+  });
+  
+  document.getElementById('btn-reorder').addEventListener('click', function() {
+    console.log('🔄 Botón Reordenar presionado');
+    this.style.transform = 'scale(0.85)';
+    setTimeout(() => { this.style.transform = ''; }, 200);
+    reorderTasks();
+  });
+  
+  // Botón de descarga de tiles
+  document.getElementById('btn-download-tiles').addEventListener('click', precacheTiles);
+  
+  // Cargar estado guardado y luego GPS
+  loadFullState().then(hasState => {
+    if (hasState && tasks.length) {
+      document.getElementById('empty-state').style.display = 'none';
+      document.getElementById('hud-panel').style.display = 'flex';
+      document.getElementById('modalTitle').innerHTML = modoLectura ? '📋 Lista de Lecturas <span id="modalTotal">(0)</span>' : '📋 Lista de Trabajos <span id="modalTotal">(0)</span>';
+      renderTasks();
+      updateNavigation();
+      updateTotalCounter();
+      fitMapToFeatures();
+    }
+    // Iniciar GPS después de cargar el estado
+    initGPS();
+  });
+});
+
+// ================================================================
+// 6. GPS (CORREGIDO)
+// ================================================================
+function initGPS() {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition(
+    pos => {
+      userLatLng = [pos.coords.latitude, pos.coords.longitude];
+      
+      if (!userMarker) {
+        const icon = L.divIcon({
+          className: 'user-location-marker',
+          html: '<div class="pulse-ring"></div><div class="pulse-dot"></div>',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+        userMarker = L.marker(userLatLng, { icon: icon, zIndexOffset: 1000 }).addTo(map);
+        gpsReady = true;
+      } else {
+        userMarker.setLatLng(userLatLng);
+        if (!gpsReady) gpsReady = true;
+      }
+      
+      // Reordenar solo si hay tareas y no es modo lectura masivo
+      const deberiaOrdenar = tasks.length > 0 && !origenPersonalizado && !(modoLectura && tasks.length > 50);
+      if (deberiaOrdenar) {
+        if (!lastReorderLatLng) {
+          lastReorderLatLng = [userLatLng[0], userLatLng[1]];
+          reorderTasks();
+        } else {
+          const dist = haversine(lastReorderLatLng[0], lastReorderLatLng[1], userLatLng[0], userLatLng[1]);
+          if (dist > 150) {
+            console.log(`📍 Movimiento detectado: ${dist.toFixed(0)}m. Reordenando...`);
+            lastReorderLatLng = [userLatLng[0], userLatLng[1]];
+            reorderTasks();
+          }
+        }
+      }
+      
+      if (tasks.length) updateNavigation();
+    },
+    e => console.warn("GPS:", e.message),
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 }
+  );
+}
+
+// ================================================================
+// 7. FUNCIONES DE NÚCLEO (Ordenamiento, Renderizado, etc.)
+// ================================================================
+function getOrigin() {
+  if (origenPersonalizado) {
+    return { lat: origenPersonalizado.lat, lon: origenPersonalizado.lon, label: origenPersonalizado.label };
+  }
+  if (userLatLng) {
+    return { lat: userLatLng[0], lon: userLatLng[1], label: 'GPS' };
+  }
+  if (tasks.length > 0) {
+    return { lat: tasks[0].lat, lon: tasks[0].lon, label: 'Primer punto' };
+  }
+  return { lat: -28.4689, lon: -65.7792, label: 'Default' };
+}
+
+function getActiveTasks() {
+  return tasks.filter(t => t.status === 'Pendiente' || t.status === 'EnProgreso');
+}
+
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371e3, toRad = d => d * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+async function calcularOrden() {
+  const activas = getActiveTasks();
+  if (activas.length === 0) return [];
+  if (activas.length === 1) {
+    return [tasks.indexOf(activas[0])];
+  }
+  
+  const origen = getOrigin();
+  const puntos = [{ lat: origen.lat, lon: origen.lon }, ...activas];
+  
+  let usarMatriz = false;
+  if (!modoLectura && activas.length <= 150) usarMatriz = true;
+  
+  let matrix = null;
+  if (usarMatriz) {
+    try {
+      const coords = puntos.map(p => `${p.lon},${p.lat}`).join(';');
+      const url = `${OSRM_HOST}/table/v1/${perfilRuteo}/${coords}?annotations=distance`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.code === 'Ok' && json.distances) {
+          matrix = json.distances;
+          console.log('✅ Matriz OSRM obtenida');
+        }
+      }
+    } catch (e) {
+      console.warn('OSRM table falló, usando Haversine:', e);
+    }
+  }
+  
+  let ordenActivas;
+  if (!matrix) {
+    console.log('📏 Usando Haversine para el orden');
+    ordenActivas = greedyHaversine(puntos);
+  } else {
+    ordenActivas = greedyMatrix(matrix);
+  }
+  
+  return ordenActivas.map(i => tasks.indexOf(activas[i]));
+}
+
+function greedyHaversine(puntos) {
+  const n = puntos.length;
+  const visited = new Array(n).fill(false);
+  visited[0] = true;
+  let current = 0;
+  const order = [0];
+  for (let step = 1; step < n; step++) {
+    let best = -1, bestD = Infinity;
+    for (let j = 1; j < n; j++) {
+      if (visited[j]) continue;
+      const d = haversine(puntos[current].lat, puntos[current].lon, puntos[j].lat, puntos[j].lon);
+      if (d < bestD) { bestD = d; best = j; }
+    }
+    if (best === -1) { for (let j = 1; j < n; j++) if (!visited[j]) { best = j; break; } }
+    visited[best] = true;
+    order.push(best);
+    current = best;
+  }
+  return order.slice(1).map(i => i - 1);
+}
+
+function greedyMatrix(matrix) {
+  const n = matrix.length;
+  const visited = new Array(n).fill(false);
+  visited[0] = true;
+  let current = 0;
+  const order = [0];
+  for (let step = 1; step < n; step++) {
+    let best = -1, bestD = Infinity;
+    for (let j = 1; j < n; j++) {
+      if (visited[j]) continue;
+      const d = matrix[current][j];
+      if (d !== null && d !== undefined && d < bestD) { bestD = d; best = j; }
+    }
+    if (best === -1) { for (let j = 1; j < n; j++) if (!visited[j]) { best = j; break; } }
+    visited[best] = true;
+    order.push(best);
+    current = best;
+  }
+  return order.slice(1).map(i => i - 1);
+}
+
+async function reorderTasks() {
+  const activas = getActiveTasks();
+  if (activas.length === 0) {
+    console.log('ℹ️ No hay tareas activas para reordenar.');
+    return;
+  }
+  
+  console.log(`📍 Reordenando ${activas.length} tareas activas...`);
+  
+  const indicator = document.getElementById('calculating-indicator');
+  indicator.textContent = '⏳ Calculando orden óptimo...';
+  indicator.style.display = 'block';
+  
+  try {
+    const nuevoOrden = await calcularOrden();
+    if (nuevoOrden.length === activas.length) {
+      orden = nuevoOrden;
+      saveFullState();
+      renderTasks();
+      updateNavigation();
+      updateTotalCounter();
+      console.log('✅ Reordenamiento completado.');
+    }
+  } catch (e) {
+    console.error('❌ Error al reordenar:', e);
+    indicator.textContent = '❌ Error al calcular orden. Reintentá.';
+    setTimeout(() => { indicator.style.display = 'none'; }, 3000);
+  }
+  
+  indicator.style.display = 'none';
+}
+
+function statusColor(s) {
+  return {Pendiente:'#3b82f6', EnProgreso:'#f59e0b', Completada:'#22c55e', Rechazada:'#6b7280'}[s] || '#3b82f6';
+}
+
+function renderTasks() {
+  markersGroup.clearLayers();
+  
+  if (orden.length === 0) {
+    for (let i = 0; i < tasks.length; i++) orden.push(i);
+  }
+  
+  tasks.forEach((t, idx) => {
+    const pos = orden.indexOf(idx);
+    const orderNumber = pos !== -1 ? pos + 1 : '?';
+    const isActive = idx === activeTaskIndex;
+    const color = statusColor(t.status);
+    
+    const size = isActive ? 34 : 22;
+    const fontSize = isActive ? 13 : 9;
+    const borderWidth = isActive ? 3 : 1.5;
+    const opacity = (t.status === 'Completada' || t.status === 'Rechazada') ? 0.5 : 1;
+
+    const html = `<div style="background:${color}; border-radius:50%; width:${size}px; height:${size}px; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:bold; font-size:${fontSize}px; border:${borderWidth}px solid #fff; opacity:${opacity};">${orderNumber}</div>`;
+
+    const icon = L.divIcon({ html, className: '', iconSize: [size, size], iconAnchor: [size/2, size/2] });
+    const marker = L.marker([t.lat, t.lon], { icon, zIndexOffset: isActive ? 500 : 0 });
+
+    const canReopen = (t.status === 'Completada' || t.status === 'Rechazada');
+    const reopenBtn = canReopen ? `<button class="popup-btn" style="background:#f97316" onclick="event.stopPropagation();reopenTask(${idx})">↩ Reabrir</button>` : '';
+    const irBtn = (t.status === 'Pendiente' || t.status === 'EnProgreso') ? `<button class="popup-btn" style="background:#4285f4" onclick="event.stopPropagation();irATarea(${idx})">🚗 IR</button>` : '';
+
+    const popupHtml = `
+      <div class="popup-nav-title">${modoLectura ? 'LECTURA' : 'OT'}: #${orderNumber} - ${t.numeroOT} <span style="color:${color}">[${t.status}]</span></div>
+      <div class="popup-nav-text">
+        <b>Tipo:</b> ${t.tipoTarea} | <b>Prioridad:</b> ${t.prioridad}<br>
+        <b>Sum:</b> ${t.suministro}<br><b>Dir:</b> ${t.direccion}<br>
+        ${t.titular ? '<b>Titular:</b> '+t.titular+'<br>' : ''}
+        ${t.observaciones ? '<i>'+t.observaciones+'</i>' : ''}
+      </div>
+      <div class="popup-btn-row">${irBtn}${reopenBtn}</div>`;
+    marker.bindPopup(popupHtml, { maxWidth: 280, autoClose: false, closeOnClick: false });
+
+    marker.on('click', () => {
+      activeTaskIndex = idx;
+      updateNavigation();
+      renderTasks();
+      setTimeout(() => {
+        const layers = markersGroup.getLayers();
+        const target = layers.find(l => {
+          const ll = l.getLatLng();
+          return ll && ll.lat === t.lat && ll.lng === t.lon;
+        });
+        if (target) target.openPopup();
+      }, 100);
+    });
+    markersGroup.addLayer(marker);
+  });
+  updateTotalCounter();
+}
+
+// ================================================================
+// 8. NAVEGACIÓN (CORREGIDO: usa geo: en lugar de Google Maps web)
+// ================================================================
+function navigateDirectly(lat, lon) {
+  // Esquema geo: estándar. El sistema operativo abre la app de navegación
+  // predeterminada (Google Maps, OsmAnd, Waze, etc.) sin depender de internet.
+  window.location.href = `geo:${lat},${lon}?q=${lat},${lon}`;
+}
+
+function irATarea(index) {
+  if (index < 0 || index >= tasks.length) return;
+  if (tasks[index].status === 'Pendiente' || tasks[index].status === 'EnProgreso') {
+    tasks[index].status = 'EnProgreso';
+    saveFullState();
+    activeTaskIndex = index;
+    updateNavigation();
+    renderTasks();
+    navigateDirectly(tasks[index].lat, tasks[index].lon);
+  }
+}
+function irATareaActiva() { irATarea(activeTaskIndex); }
+
+async function changeTaskStatus(newStatus) {
+  if (activeTaskIndex < 0 || activeTaskIndex >= tasks.length) return;
+  
+  tasks[activeTaskIndex].status = newStatus;
+  saveFullState();
+  
+  if (newStatus === 'Completada' || newStatus === 'Rechazada') {
+    const activas = getActiveTasks();
+    if (activas.length > 0) {
+      const pos = orden.indexOf(activeTaskIndex);
+      let nextIdx = -1;
+      for (let i = pos + 1; i < orden.length; i++) {
+        const idx = orden[i];
+        if (tasks[idx].status === 'Pendiente' || tasks[idx].status === 'EnProgreso') {
+          nextIdx = idx;
+          break;
+        }
+      }
+      if (nextIdx === -1 && activas.length > 0) {
+        nextIdx = tasks.indexOf(activas[0]);
+      }
+      activeTaskIndex = nextIdx;
+    } else {
+      activeTaskIndex = -1;
+    }
+    
+    await reorderTasks();
+  } else {
+    renderTasks();
+    updateNavigation();
+  }
+}
+
+async function reopenTask(index) {
+  if (index < 0 || index >= tasks.length) return;
+  if (tasks[index].status === 'Completada' || tasks[index].status === 'Rechazada') {
+    tasks[index].status = 'Pendiente';
+    saveFullState();
+    activeTaskIndex = index;
+    await reorderTasks();
+    renderTasks();
+    updateNavigation();
+  }
+}
+
+// ================================================================
+// 9. HUD Y NAVEGACIÓN UI
+// ================================================================
+function updateNavigation() {
+  const activas = getActiveTasks();
+  document.getElementById('hud-panel').style.display = tasks.length ? 'flex' : 'none';
+  const actionsContainer = document.getElementById('btn-actions-container');
+  
+  if (activeTaskIndex === -1 || activas.length === 0) {
+    document.getElementById('lbl-ot').textContent = "Sin tareas pendientes";
+    document.getElementById('lbl-detalles').textContent = "";
+    document.getElementById('lbl-distance').textContent = "✓";
+    document.getElementById('lbl-priority').textContent = "";
+    document.getElementById('lbl-status').textContent = "";
+    document.getElementById('lbl-tipo-tarea').textContent = "";
+    actionsContainer.innerHTML = '';
+    return;
+  }
+  
+  const t = tasks[activeTaskIndex];
+  const pos = orden.indexOf(activeTaskIndex);
+  const orderNumber = pos !== -1 ? pos + 1 : '?';
+  
+  document.getElementById('lbl-priority').textContent = t.prioridad || 'Sin';
+  document.getElementById('lbl-priority').className = `badge-priority priority-${t.prioridad || 'Sin'}`;
+  document.getElementById('lbl-status').textContent = t.status;
+  document.getElementById('lbl-status').className = `status-badge status-${t.status}`;
+  
+  const prefix = modoLectura ? 'LECTURA' : 'OT';
+  document.getElementById('lbl-ot').textContent = `${prefix}: #${orderNumber} - ${t.numeroOT}`;
+  document.getElementById('lbl-detalles').textContent = `Sum: ${t.suministro} | Dir: ${t.direccion}${t.titular?' | '+t.titular:''}`;
+  document.getElementById('lbl-tipo-tarea').textContent = `Tipo: ${t.tipoTarea}${t.observaciones?' - '+t.observaciones:''}`;
+  
+  let actionButtons = '';
+  if (t.status === 'Pendiente' || t.status === 'EnProgreso') {
+    if (modoLectura) {
+      actionButtons = `<button class="btn-ir" onclick="irATareaActiva()">🚗 IR</button>
+                       <button class="btn-complete" onclick="changeTaskStatus('Completada')">✓ Realizada</button>`;
+    } else {
+      actionButtons = `<button class="btn-ir" onclick="irATareaActiva()">🚗 IR</button>
+                       <button class="btn-complete" onclick="changeTaskStatus('Completada')">✓ Listo</button>
+                       <button class="btn-reject" onclick="changeTaskStatus('Rechazada')">✗ Rechazar</button>`;
+    }
+  } else {
+    actionButtons = `<button class="btn-undo" onclick="reopenTask(activeTaskIndex)">↩ Deshacer</button>`;
+  }
+  actionsContainer.innerHTML = actionButtons;
+  
+  if (userLatLng && t) {
+    const dist = haversine(userLatLng[0], userLatLng[1], t.lat, t.lon);
+    document.getElementById('lbl-distance').textContent = dist >= 1000 ? `${(dist/1000).toFixed(2)} km` : `${Math.round(dist)} m`;
+  } else {
+    document.getElementById('lbl-distance').textContent = '--';
+  }
+}
+
+function centerOnUser() { 
+  if (userLatLng) {
+    map.setView(userLatLng, 17, { animate: true });
+  } else {
+    alert('GPS no disponible. Esperá a que se active la ubicación.');
+  }
+}
+
+function fitMapToFeatures() {
+  const pts = tasks.map(t => [t.lat, t.lon]);
+  if (userLatLng) pts.push(userLatLng);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts), { padding: [50, 50], maxZoom: 17 });
+}
+
+function togglePickOrigin() {
+  pickOriginMode = !pickOriginMode;
+  const btn = document.getElementById('btn-pick-origin');
+  btn.classList.toggle('active', pickOriginMode);
+  document.getElementById('map').style.cursor = pickOriginMode ? 'crosshair' : 'default';
+  if (pickOriginMode) {
+    document.getElementById('calculating-indicator').textContent = '📍 Hacé clic en el mapa para fijar el punto de partida';
+    document.getElementById('calculating-indicator').style.display = 'block';
+  } else {
+    document.getElementById('calculating-indicator').style.display = 'none';
+  }
+}
+
+// ================================================================
+// 10. PARSERS DE ARCHIVOS (sin cambios, solo asegurar errores logeados)
+// ================================================================
+function parseGPX(xmlText) {
+  try {
+    const xml = new DOMParser().parseFromString(xmlText, "text/xml");
+    const wpts = xml.getElementsByTagName("wpt");
+    return Array.from(wpts).map((wpt, i) => {
+      const lat = +wpt.getAttribute("lat"), lon = +wpt.getAttribute("lon");
+      const name = wpt.getElementsByTagName("name")[0]?.textContent || `OT-${i+1}`;
+      const desc = wpt.getElementsByTagName("desc")[0]?.textContent || "";
+      const parts = desc.split('|').map(p => p.trim());
+      return {
+        lat, lon,
+        numeroOT: name,
+        suministro: parts[0]?.replace(/Sum:/i,'').trim() || 'S/S',
+        direccion: parts[1]?.replace(/Dir:/i,'').trim() || '',
+        tipoTarea: parts[2]?.replace(/Tipo:/i,'').trim() || 'Lectura',
+        prioridad: parts[3]?.replace(/Prio:/i,'').trim() || 'Media',
+        observaciones: parts[4]?.replace(/Obs:/i,'').trim() || '',
+        titular: '',
+        status: 'Pendiente'
+      };
+    }).filter(t => !isNaN(t.lat) && !isNaN(t.lon));
+  } catch (e) {
+    console.error('Error parseando GPX:', e);
+    return [];
+  }
+}
+
+function parseOrdenesTXT(text) {
+  try {
+    const lines = text.split(/\r?\n/).filter(l => l.trim() !== '');
+    if (lines.length < 2) return [];
+    let sep = '\t';
+    if (lines[0].includes(';')) sep = ';';
+    else if (lines[0].includes(',')) sep = ',';
+    const headers = lines[0].split(sep).map(h => h.trim());
+    
+    const findCol = (patterns) => {
+      for (const p of patterns) {
+        const idx = headers.findIndex(h => h.toLowerCase().trim() === p.toLowerCase().trim());
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+    
+    const idxNum = findCol(['Número', 'Numero', 'OT', 'Nro']);
+    const idxSum = findCol(['Suministro']);
+    const idxDir = findCol(['Direccion Consumo', 'Dirección Consumo', 'Direccion', 'Dirección', 'Domicilio']);
+    const idxTit = findCol(['Titular', 'Cliente']);
+    const idxTipo = findCol(['Tipo Orden', 'Tipo']);
+    const idxMotivo = findCol(['Motivo Orden', 'Motivo']);
+    const idxEstado = findCol(['Estado']);
+    const idxGeo = findCol(['Punto GEO', 'Geo', 'Coordenadas']);
+    const idxPrio = findCol(['Posee Priorid.', 'Posee Prioridad', 'Prioridad', 'Prio']);
+    
+    const tasks = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(sep).map(c => c.trim());
+      if (cols.length < 2) continue;
+      const geoStr = idxGeo >= 0 ? cols[idxGeo] : '';
+      const coords = convertGarmin(geoStr);
+      if (!coords) continue;
+      
+      let prioridad = 'Media';
+      if (idxPrio >= 0) {
+        const prioVal = cols[idxPrio] || '';
+        if (/Si|Alta|Sí/i.test(prioVal)) prioridad = 'Alta';
+        else if (/No|Baja/i.test(prioVal)) prioridad = 'Baja';
+      }
+      
+      let status = 'Pendiente';
+      if (idxEstado >= 0) {
+        const estadoVal = cols[idxEstado] || '';
+        if (/Completada|Finalizada|Realizada/i.test(estadoVal)) status = 'Completada';
+        else if (/Rechazada|Cancelada/i.test(estadoVal)) status = 'Rechazada';
+        else if (/Progreso|En Curso/i.test(estadoVal)) status = 'EnProgreso';
+      }
+      
+      const numeroOT = (idxNum >= 0 && cols[idxNum]) ? cols[idxNum] : `OT-${i}`;
+      tasks.push({
+        lat: coords.lat, lon: coords.lon, numeroOT: numeroOT,
+        suministro: idxSum >= 0 ? cols[idxSum] : '',
+        direccion: idxDir >= 0 ? cols[idxDir] : '',
+        titular: idxTit >= 0 ? cols[idxTit] : '',
+        tipoTarea: idxTipo >= 0 ? cols[idxTipo] : 'Orden',
+        observaciones: idxMotivo >= 0 ? cols[idxMotivo] : '',
+        prioridad: prioridad, status: status
+      });
+    }
+    return tasks;
+  } catch (e) {
+    console.error('Error parseando TXT de órdenes:', e);
+    return [];
+  }
+}
+
+function parseLecturasTXT(text) {
+  try {
+    const lines = text.split(/\r?\n/).filter(l => l.trim() !== '');
+    const isGrid = text.includes('Grid') && text.includes('Waypoint') && text.includes('Lat/Long');
+    if (!isGrid) {
+      console.log('⚠️ No es formato Grid, intentando parsear como órdenes...');
+      return parseOrdenesTXT(text);
+    }
+    
+    let headerLine = null;
+    for (let i = 0; i < lines.length; i++) { 
+      if (/^Header/i.test(lines[i].trim())) { 
+        headerLine = lines[i]; 
+        break; 
+      } 
+    }
+    
+    let columnNames = [];
+    if (headerLine) {
+      let parts = headerLine.split(/\t+/).map(c => c.trim()).filter(c => c !== '');
+      if (parts.length > 0 && parts[0].toLowerCase() === 'header') parts = parts.slice(1);
+      columnNames = parts;
+    } else {
+      columnNames = ['Name', 'DESCRIPTION', 'Type', 'Position', 'Altitude', 'Depth', 'Proximity', 'Temperature', 'Display Mode', 'Color', 'Symbol', 'Facility', 'City', 'STATE', 'Country', 'Date Modified', 'Link', 'Categories'];
+    }
+    
+    const idxName = columnNames.findIndex(h => /Name/i.test(h));
+    const idxDesc = columnNames.findIndex(h => /DESCRIPTION|Description/i.test(h));
+    const idxPos = columnNames.findIndex(h => /Position/i.test(h));
+    const idxCity = columnNames.findIndex(h => /City/i.test(h));
+    
+    let startIdx = -1;
+    for (let i = 0; i < lines.length; i++) { 
+      if (/^Waypoint/i.test(lines[i].trim())) { 
+        startIdx = i; 
+        break; 
+      } 
+    }
+    if (startIdx === -1) return [];
+    
+    const tasks = [];
+    for (let i = startIdx; i < lines.length; i++) {
+      const line = lines[i];
+      const cols = line.split(/\t+/).map(c => c.trim()).filter(c => c !== '');
+      if (cols.length < 2) continue;
+      let dataCols = cols;
+      if (cols[0].toLowerCase() === 'waypoint') dataCols = cols.slice(1);
+      if (dataCols.length < 4) continue;
+      
+      const name = (idxName >= 0 && idxName < dataCols.length) ? dataCols[idxName] : '';
+      const desc = (idxDesc >= 0 && idxDesc < dataCols.length) ? dataCols[idxDesc] : '';
+      const posStr = (idxPos >= 0 && idxPos < dataCols.length) ? dataCols[idxPos] : '';
+      const city = (idxCity >= 0 && idxCity < dataCols.length) ? dataCols[idxCity] : '';
+      const coords = convertGarmin(posStr);
+      if (!coords) continue;
+      
+      let suministro = desc, prefijo = '';
+      const parts = desc.split('-');
+      if (parts.length >= 2) { 
+        prefijo = parts[0] || ''; 
+        suministro = parts.slice(1).join('-') || desc; 
+      }
+      tasks.push({
+        lat: coords.lat, lon: coords.lon, numeroOT: name,
+        suministro: suministro, direccion: city || '',
+        titular: prefijo, tipoTarea: 'Lectura',
+        prioridad: 'Sin', observaciones: desc,
+        status: 'Pendiente'
+      });
+    }
+    return tasks;
+  } catch (e) {
+    console.error('Error parseando lecturas TXT:', e);
+    return [];
+  }
+}
+
+function parseMatrix(matrix) {
+  try {
+    if (!matrix.length) return [];
+    const headerIdx = matrix.findIndex(r => r.some(c => /num|orden|ot|tarea|suministro/i.test(String(c))));
+    const headers = (headerIdx >= 0 ? matrix[headerIdx] : matrix[0]).map(h => String(h).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+    
+    const idxOT = headers.findIndex(h => /num|orden|nro|ot/.test(h) && !/tipo|motivo/.test(h));
+    const idxTipo = headers.findIndex(h => /tipo|tarea/.test(h));
+    const idxPrio = headers.findIndex(h => /prioridad|prio/.test(h));
+    const idxSum = headers.findIndex(h => /sum|nis|medidor/.test(h));
+    const idxDir = headers.findIndex(h => /dir|domicilio|cons/.test(h));
+    const idxTit = headers.findIndex(h => /tit|nombre/.test(h));
+    const idxObs = headers.findIndex(h => /obs|notas/.test(h));
+    const idxGeo = headers.findIndex(h => /geo|coor|pos/.test(h));
+    const idxLat = headers.findIndex(h => /lat/.test(h) && !/lon/.test(h));
+    const idxLon = headers.findIndex(h => /lon|lng/.test(h));
+
+    const tasks = [];
+    for (let i = headerIdx + 1; i < matrix.length; i++) {
+      const cols = matrix[i].map(c => String(c).trim());
+      if (cols.length <= 1) continue;
+      let coords = null;
+      if (idxGeo >= 0 && cols[idxGeo]) coords = convertGarmin(cols[idxGeo]);
+      if (!coords && idxLat >= 0 && idxLon >= 0) {
+        const lat = parseFloat(cols[idxLat]?.replace(',','.'));
+        const lon = parseFloat(cols[idxLon]?.replace(',','.'));
+        if (!isNaN(lat) && !isNaN(lon)) coords = { lat, lon };
+      }
+      if (coords) {
+        tasks.push({
+          ...coords,
+          numeroOT: cols[idxOT] || `OT${i}`,
+          tipoTarea: cols[idxTipo] || 'Lectura',
+          prioridad: cols[idxPrio] || 'Media',
+          suministro: cols[idxSum] || 'S/S',
+          direccion: cols[idxDir] || '',
+          titular: cols[idxTit] || '',
+          observaciones: cols[idxObs] || '',
+          status: 'Pendiente'
+        });
+      }
+    }
+    return tasks;
+  } catch (e) {
+    console.error('Error parseando matriz Excel:', e);
+    return [];
+  }
+}
+
+function convertGarmin(str) {
+  if (!str || typeof str !== 'string') return null;
+  try {
+    const cleaned = str.replace(/[°º?']/g, ' ').trim();
+    const m = cleaned.match(/([NS])\s*(\d+)\s+([\d.]+)\s+([EW])\s*(\d+)\s+([\d.]+)/i);
+    if (!m) return null;
+    const lat = (+m[2] + +m[3]/60) * (m[1].toUpperCase() === 'S' ? -1 : 1);
+    const lon = (+m[5] + +m[6]/60) * (m[4].toUpperCase() === 'W' ? -1 : 1);
+    return (isNaN(lat) || isNaN(lon)) ? null : {lat, lon};
+  } catch (e) {
+    console.warn('Error convirtiendo coordenada Garmin:', str, e);
+    return null;
+  }
+}
+
+// ================================================================
+// 11. CARGA DE ARCHIVOS
+// ================================================================
+document.getElementById('file-loader').addEventListener('change', async function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const ext = file.name.toLowerCase();
+  const reader = new FileReader();
+  
+  reader.onload = async function(evt) {
+    let rawTasks = [], detectedMode = false;
+    
+    try {
+      if (ext.endsWith('.gpx')) { 
+        rawTasks = parseGPX(evt.target.result); 
+        detectedMode = false; 
+      } 
+      else if (ext.endsWith('.txt') || ext.endsWith('.csv')) {
+        let content = evt.target.result;
+        content = content.replace(/^\uFEFF/, '');
+        if (content.includes('Grid') && content.includes('Waypoint') && content.includes('Lat/Long')) {
+          rawTasks = parseLecturasTXT(content); 
+          detectedMode = true;
+        } else {
+          rawTasks = parseOrdenesTXT(content); 
+          detectedMode = false;
+        }
+      }
+      else if (ext.endsWith('.xls') || ext.endsWith('.xlsx')) {
+        const data = new Uint8Array(evt.target.result);
+        const wb = XLSX.read(data, { type: 'array' });
+        const matrix = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "" });
+        rawTasks = parseMatrix(matrix); 
+        detectedMode = false;
+      }
+    } catch (err) { 
+      alert("Error al procesar archivo: " + err.message); 
+      console.error(err);
+      return; 
+    }
+    
+    if (rawTasks.length) {
+      modoLectura = detectedMode;
+      tasks = rawTasks;
+      tasks.forEach(t => {
+        if (!t.status) t.status = 'Pendiente';
+        if (!t.prioridad) t.prioridad = modoLectura ? 'Sin' : 'Media';
+        if (!t.tipoTarea) t.tipoTarea = modoLectura ? 'Lectura' : 'Orden';
+      });
+      
+      perfilRuteo = modoLectura ? 'foot' : 'driving';
+      document.getElementById('profile-select').value = perfilRuteo;
+      origenPersonalizado = null;
+      lastReorderLatLng = userLatLng ? [userLatLng[0], userLatLng[1]] : null;
+      
+      currentRouteId = "ot_progress_" + file.name.replace(/[^a-zA-Z0-9]/g, '_') + (modoLectura ? '_lect' : '_ord');
+      
+      document.getElementById('empty-state').style.display = 'none';
+      document.getElementById('hud-panel').style.display = 'flex';
+      document.getElementById('modalTitle').innerHTML = modoLectura ? '📋 Lista de Lecturas <span id="modalTotal">(0)</span>' : '📋 Lista de Trabajos <span id="modalTotal">(0)</span>';
+      
+      if (modoLectura && rawTasks.length > 50) {
+        console.log(`ℹ️ Lecturas > 50 (${rawTasks.length}). No se ordena automáticamente. Usá el botón 🔄 para ordenar.`);
+        orden = [];
+        for (let i = 0; i < tasks.length; i++) orden.push(i);
+        renderTasks();
+        updateNavigation();
+        updateTotalCounter();
+        fitMapToFeatures();
+        const indicator = document.getElementById('calculating-indicator');
+        indicator.textContent = `📌 ${tasks.length} lecturas cargadas. Presioná 🔄 para ordenar por cercanía.`;
+        indicator.style.display = 'block';
+        setTimeout(() => { indicator.style.display = 'none'; }, 5000);
+        saveFullState();
+      } else {
+        await reorderTasks();
+        fitMapToFeatures();
+        saveFullState();
+      }
+    } else { 
+      alert("No se encontraron tareas con coordenadas válidas."); 
+    }
+  };
+  
+  if (ext.endsWith('.xls') || ext.endsWith('.xlsx')) { 
+    reader.readAsArrayBuffer(file); 
+  } else { 
+    reader.readAsText(file, 'UTF-8'); 
+  }
+});
+
+// ================================================================
+// 12. LISTADO MODAL
+// ================================================================
+function updateTotalCounter() {
+  const activas = getActiveTasks();
+  document.getElementById('totalCount').textContent = activas.length;
+  const modalTotal = document.getElementById('modalTotal');
+  if (modalTotal) modalTotal.textContent = `(${tasks.length})`;
+}
+
+function openTaskList() {
+  document.getElementById('taskListModal').classList.add('active');
+  renderTaskList();
+  document.body.style.overflow = 'hidden';
+}
+
+function closeTaskList() {
+  document.getElementById('taskListModal').classList.remove('active');
+  document.body.style.overflow = '';
+}
+
+function closeModalOutside(event) { 
+  if (event.target === event.currentTarget) closeTaskList(); 
+}
+
+function renderTaskList() {
+  const container = document.getElementById('taskListContainer');
+  if (!tasks.length) {
+    container.innerHTML = `<div style="text-align:center; padding:40px 20px; color: var(--text-muted);"><div style="font-size:40px; margin-bottom:12px;">📭</div><p>No hay tareas cargadas</p></div>`;
+    return;
+  }
+  
+  const searchTerm = document.getElementById('searchInput').value.toLowerCase().trim();
+  const filtered = tasks.filter(t => 
+    t.numeroOT.toLowerCase().includes(searchTerm) || 
+    t.direccion.toLowerCase().includes(searchTerm) || 
+    t.suministro.toLowerCase().includes(searchTerm)
+  );
+  
+  if (!filtered.length) {
+    container.innerHTML = `<div style="text-align:center; padding:30px 20px; color: var(--text-muted);"><p>🔍 No se encontraron tareas</p></div>`;
+    return;
+  }
+  
+  let html = '';
+  filtered.forEach((t) => {
+    const idx = tasks.indexOf(t);
+    const pos = orden.indexOf(idx);
+    const orderNumber = pos !== -1 ? pos + 1 : '?';
+    const isActive = idx === activeTaskIndex;
+    const isPending = t.status === 'Pendiente' || t.status === 'EnProgreso';
+    const statusClass = t.status.toLowerCase().replace(' ', '');
+    const statusEmoji = t.status === 'Pendiente' ? '📌' : t.status === 'EnProgreso' ? '🔄' : t.status === 'Completada' ? '✅' : '❌';
+    
+    let distanceText = '--';
+    if (userLatLng) {
+      const dist = haversine(userLatLng[0], userLatLng[1], t.lat, t.lon);
+      distanceText = dist >= 1000 ? `${(dist/1000).toFixed(1)}km` : `${Math.round(dist)}m`;
+    }
+    
+    const prefix = modoLectura ? 'LECT' : 'OT';
+    html += `
+      <div class="task-item ${statusClass} ${isActive ? 'active-item' : ''}" onclick="selectTaskFromList(${idx})">
+        <div class="task-row">
+          <span class="task-number">#${orderNumber}</span>
+          <span class="task-ot">${prefix} ${t.numeroOT}</span>
+          ${isPending ? `<button class="task-btn-ir" onclick="event.stopPropagation();irATarea(${idx})">🚗 IR</button>` : ''}
+        </div>
+        <div class="task-direccion">${t.direccion || 'Sin dirección'}</div>
+        <div class="task-info">
+          <span class="task-status ${statusClass}">${statusEmoji} ${t.status}</span>
+          <span class="task-distance">📍 ${distanceText}</span>
+          ${t.prioridad && t.prioridad !== 'Sin' ? `<span style="color:var(--text-muted);font-size:10px;">⚡${t.prioridad}</span>` : ''}
+        </div>
+      </div>
+    `;
+  });
+  container.innerHTML = html;
+}
+
+function filterTaskList() { renderTaskList(); }
+
+function selectTaskFromList(index) {
+  if (index < 0 || index >= tasks.length) return;
+  closeTaskList();
+  activeTaskIndex = index;
+  updateNavigation();
+  renderTasks();
+  const t = tasks[index];
+  map.setView([t.lat, t.lon], 16, { animate: true });
+  setTimeout(() => {
+    const layers = markersGroup.getLayers();
+    const target = layers.find(l => {
+      const ll = l.getLatLng();
+      return ll && ll.lat === t.lat && ll.lng === t.lon;
+    });
+    if (target) target.openPopup();
+  }, 300);
+}
+</script>
+</body>
+</html>
